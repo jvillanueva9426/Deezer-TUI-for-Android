@@ -8,8 +8,9 @@
 [![Upstream](https://img.shields.io/badge/Port%20of-Tatayoyoh%2Fdeezer--tui-lightgrey.svg?logo=github)](https://github.com/Tatayoyoh/deezer-tui)
 
 <div align="center">
-    <h3>Port nativo para Android de Deezer TUI — escrito 100% en Kotlin + Jetpack Compose + Media3</h3>
-    <p><em>La estética oscura, rápida y directa de Deezer TUI, adaptada de forma nativa para pantallas táctiles Android y manteniendo tu token ARL 100% intacto.</em></p>
+    <h3>Port nativo para Android de Deezer TUI — escrito en Kotlin + Jetpack Compose + Media3</h3>
+    <p><em>La estética oscura, rápida y directa de Deezer TUI, adaptada de forma nativa para pantallas táctiles Android.
+</em></p>
 </div>
 
 ---
@@ -40,8 +41,8 @@ Tienes **3 formas** de conectarte a tu cuenta de Deezer sin modificar ni alterar
 
 ## Características principales
 
-- ✅ **100% nativo para Android** (Kotlin + Jetpack Compose + AndroidX Media3 ExoPlayer)
-- ✅ **Token ARL intacto** con refresco automático de `api_token` (`VALID_TOKEN_REQUIRED`) y JWT GraphQL expirado
+- ✅ **Nativo para Android** (Kotlin + Jetpack Compose + AndroidX Media3 ExoPlayer)
+- ✅ **Token ARL** con refresco automático de `api_token` (`VALID_TOKEN_REQUIRED`) y JWT GraphQL expirado
 - ✅ **Streaming progresivo con descifrado Blowfish CBC stripe (`BF_CBC_STRIPE`) al vuelo** y extracción dinámica de clave maestra en tiempo de ejecución (nunca hardcodeada)
 - ✅ **Calidad de audio seleccionable**: MP3 64 / 128 / 320 kbps y **FLAC HiFi** con búsqueda instantánea alineada a bloques de 2048 bytes
 - ✅ **Pantalla de bloqueo y barra de notificaciones**: controles multimedia nativos (`⏮`, `⏯`, `⏭`), carátula del álbum, barra de progreso y soporte para botones Bluetooth / auriculares (`MediaSessionService` + `MediaButtonReceiver`)
