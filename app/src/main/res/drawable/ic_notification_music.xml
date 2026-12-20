@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Monochrome white silhouette equalizer icon required for Android status bar & lockscreen notifications -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M3,14h3v7H3V14zM8,9h3v12H8V9zM13,4h3v17h-3V4zM18,11h3v10h-3V11z" />
+</vector>
