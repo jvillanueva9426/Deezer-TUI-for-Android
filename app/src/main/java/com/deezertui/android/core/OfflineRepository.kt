@@ -104,7 +104,8 @@ class OfflineRepository(context: Context) {
         tracksDir.listFiles()?.filter { it.isFile && it.name.endsWith(".audio") }?.sumOf { it.length() } ?: 0L
 
     /**
-     * Download and decrypt a track for offline playback.
+     * Download and decrypt a track for offline playback using constant-memory streaming
+     * (safe for large FLAC files without risking OutOfMemoryError).
      */
     suspend fun downloadTrack(
         api: DeezerApiClient,
@@ -112,27 +113,31 @@ class OfflineRepository(context: Context) {
         quality: AudioQuality,
     ): OfflineTrack = withContext(Dispatchers.IO) {
         val fullTrack = api.ensureTrackToken(track)
-        val audioBytes: ByteArray
-        val actualQuality: AudioQuality
-
-        if (!fullTrack.directStreamUrl.isNullOrEmpty()) {
-            audioBytes = downloadRaw(fullTrack.directStreamUrl)
-            actualQuality = AudioQuality.MP3_128
-        } else {
-            val (streamUrl, q) = api.getStreamUrl(fullTrack, quality)
-            val encrypted = downloadRaw(streamUrl)
-            val masterKey = DeezerCrypto.getOrFetchMasterKey()
-            val trackKey = DeezerCrypto.deriveTrackKey(fullTrack.trackId, masterKey)
-            DeezerCrypto.decryptStreamInPlace(encrypted, trackKey)
-            audioBytes = encrypted
-            actualQuality = q
-        }
-
         tracksDir.mkdirs()
         val target = trackFile(fullTrack.trackId)
         val tmp = File(tracksDir, "${fullTrack.trackId}.audio.tmp")
-        tmp.writeBytes(audioBytes)
-        tmp.renameTo(target)
+        val actualQuality: AudioQuality
+
+        try {
+            if (!fullTrack.directStreamUrl.isNullOrEmpty()) {
+                streamDownloadToFile(fullTrack.directStreamUrl, tmp, decryptor = null)
+                actualQuality = AudioQuality.MP3_128
+            } else {
+                val (streamUrl, q) = api.getStreamUrl(fullTrack, quality)
+                val masterKey = DeezerCrypto.getOrFetchMasterKey()
+                val trackKey = DeezerCrypto.deriveTrackKey(fullTrack.trackId, masterKey)
+                val decryptor = DeezerCrypto.BlockDecryptor(trackKey)
+                streamDownloadToFile(streamUrl, tmp, decryptor = decryptor)
+                actualQuality = q
+            }
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
 
         val offlineTrack = OfflineTrack(fullTrack.withIdentityOf(track), actualQuality)
         synchronized(this@OfflineRepository) {
@@ -235,18 +240,43 @@ class OfflineRepository(context: Context) {
         return index.copy(tracks = index.tracks.filterNot { it.track.trackId in toRemove })
     }
 
-    private fun downloadRaw(urlStr: String): ByteArray {
+    private fun streamDownloadToFile(
+        urlStr: String,
+        dest: File,
+        decryptor: DeezerCrypto.BlockDecryptor?,
+    ) {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 15_000
             readTimeout = 60_000
+            instanceFollowRedirects = true
             setRequestProperty("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36")
         }
         try {
             if (conn.responseCode !in 200..299) {
                 throw DeezerException.Http("CDN returned status ${conn.responseCode}")
             }
-            return conn.inputStream.use { it.readBytes() }
+            conn.inputStream.use { input ->
+                dest.outputStream().buffered(16 * 1024).use { output ->
+                    val blockBuf = ByteArray(DeezerCrypto.BLOCK_SIZE)
+                    var blockIdx = 0L
+                    while (true) {
+                        var filled = 0
+                        while (filled < DeezerCrypto.BLOCK_SIZE) {
+                            val n = input.read(blockBuf, filled, DeezerCrypto.BLOCK_SIZE - filled)
+                            if (n < 0) break
+                            filled += n
+                        }
+                        if (filled == 0) break
+                        if (decryptor != null && filled == DeezerCrypto.BLOCK_SIZE) {
+                            decryptor.decryptBlockInPlace(blockBuf, 0, filled, blockIdx)
+                        }
+                        output.write(blockBuf, 0, filled)
+                        blockIdx++
+                    }
+                    output.flush()
+                }
+            }
         } finally {
             conn.disconnect()
         }

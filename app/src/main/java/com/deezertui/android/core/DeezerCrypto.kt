@@ -100,6 +100,29 @@ object DeezerCrypto {
     }
 
     /**
+     * Reusable per-stream Blowfish CBC stripe decryptor that avoids repeated
+     * `Cipher.getInstance(...)` lookups and per-block heap allocations during playback
+     * or offline downloads.
+     */
+    class BlockDecryptor(trackKey: ByteArray) {
+        private val keySpec = SecretKeySpec(trackKey, "Blowfish")
+        private val ivSpec = IvParameterSpec(IV)
+        private val cipher: Cipher = Cipher.getInstance("Blowfish/CBC/NoPadding")
+        private val scratch = ByteArray(BLOCK_SIZE)
+
+        fun decryptBlockInPlace(buffer: ByteArray, offset: Int, length: Int, blockIdx: Long) {
+            if (blockIdx % 3L != 0L || length != BLOCK_SIZE) return
+            try {
+                cipher.init(Cipher.DECRYPT_MODE, keySpec, ivSpec)
+                val outLen = cipher.doFinal(buffer, offset, BLOCK_SIZE, scratch, 0)
+                System.arraycopy(scratch, 0, buffer, offset, outLen)
+            } catch (e: Exception) {
+                throw DeezerException.Decrypt("Blowfish decryption failed: ${e.message}", e)
+            }
+        }
+    }
+
+    /**
      * Decrypt a single 2048-byte block in place if blockIdx % 3 == 0.
      * Every encrypted block restarts the CBC chain from the fixed IV.
      */
@@ -111,32 +134,21 @@ object DeezerCrypto {
         trackKey: ByteArray,
     ) {
         if (blockIdx % 3L != 0L || length != BLOCK_SIZE) return
-        try {
-            val cipher = Cipher.getInstance("Blowfish/CBC/NoPadding")
-            cipher.init(
-                Cipher.DECRYPT_MODE,
-                SecretKeySpec(trackKey, "Blowfish"),
-                IvParameterSpec(IV),
-            )
-            val decrypted = cipher.doFinal(buffer, offset, BLOCK_SIZE)
-            System.arraycopy(decrypted, 0, buffer, offset, BLOCK_SIZE)
-        } catch (e: Exception) {
-            throw DeezerException.Decrypt("Blowfish decryption failed: ${e.message}", e)
-        }
+        BlockDecryptor(trackKey).decryptBlockInPlace(buffer, offset, length, blockIdx)
     }
 
     /**
      * Decrypt an entire Deezer audio buffer in place.
      */
     fun decryptStreamInPlace(data: ByteArray, trackKey: ByteArray) {
+        val decryptor = BlockDecryptor(trackKey)
         val fullBlocks = data.size / BLOCK_SIZE
         for (blockIdx in 0 until fullBlocks) {
-            decryptBlockInPlace(
+            decryptor.decryptBlockInPlace(
                 buffer = data,
                 offset = blockIdx * BLOCK_SIZE,
                 length = BLOCK_SIZE,
                 blockIdx = blockIdx.toLong(),
-                trackKey = trackKey,
             )
         }
     }

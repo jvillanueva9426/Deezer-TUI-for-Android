@@ -4,7 +4,7 @@
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.2%2B-7F52FF.svg?logo=kotlin&logoColor=white)](https://kotlinlang.org/)
 [![Jetpack Compose](https://img.shields.io/badge/UI-Jetpack%20Compose%20(Material%203)-4285F4.svg?logo=jetpackcompose&logoColor=white)](https://developer.android.com/jetpack/compose)
 [![Media3](https://img.shields.io/badge/Audio-Media3%20ExoPlayer%20%2B%20MediaSession-FF6F00.svg)](https://developer.android.com/media/media3)
-[![Release](https://img.shields.io/badge/Release-v1.0.0%20Stable-brightgreen.svg)](https://github.com/jvillanueva9426/Deezer-TUI-for-Android/releases)
+[![Release](https://img.shields.io/badge/Release-v1.0.1%20Stable-brightgreen.svg)](https://github.com/jvillanueva9426/Deezer-TUI-for-Android/releases)
 [![Upstream](https://img.shields.io/badge/Port%20of-Tatayoyoh%2Fdeezer--tui-lightgrey.svg?logo=github)](https://github.com/Tatayoyoh/deezer-tui)
 
 <div align="center">
@@ -19,14 +19,14 @@
 
 ## Instalación en Android
 
-### Opción 1: Descargar el APK estable (`v1.0.0`) — Recomendado
-1. Descarga `deezer-tui-android-v1.0.0.apk` desde la página de [Releases](https://github.com/jvillanueva9426/Deezer-TUI-for-Android/releases).
+### Opción 1: Descargar el APK estable (`v1.0.1`) — Recomendado
+1. Descarga `deezer-tui-android-v1.0.1.apk` desde la página de [Releases](https://github.com/jvillanueva9426/Deezer-TUI-for-Android/releases).
 2. Abre el archivo `.apk` en tu teléfono Android (habilita *"Instalar aplicaciones desconocidas"* si Android lo solicita).
 3. Abre **Deezer TUI** y concede el permiso de **Notificaciones** (en Android 13+) para ver los controles multimedia en la barra de notificaciones y pantalla de bloqueo.
 
 ### Opción 2: Instalar por ADB
 ```powershell
-adb install releases\deezer-tui-android-v1.0.0.apk
+adb install releases\deezer-tui-android-v1.0.1.apk
 ```
 
 ## Inicio de sesión (Token ARL intacto)

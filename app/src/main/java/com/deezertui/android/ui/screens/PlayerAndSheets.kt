@@ -41,6 +41,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -860,10 +863,25 @@ fun SettingsScreen(
 ) {
     val palette = LocalDeezerPalette.current
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val auth = ui.auth as? AuthState.Authenticated
     var revealToken by remember { mutableStateOf(false) }
     var editingToken by remember { mutableStateOf(false) }
     var newArl by remember { mutableStateOf(currentArl.orEmpty()) }
+    var batteryUnrestricted by remember {
+        mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context))
+    }
+    val isXiaomi = remember { BatteryOptimizationHelper.isXiaomiDevice() }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                batteryUnrestricted = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     Column(
         modifier = Modifier
@@ -1032,6 +1050,67 @@ fun SettingsScreen(
                         icon = if (ui.audioQuality == q) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
                         highlighted = ui.audioQuality == q,
                     ) { onSelectQuality(q) }
+                }
+            }
+        }
+
+        // Background Playback & Battery Optimization (Android Doze + Xiaomi MIUI/HyperOS)
+        TuiBorderBox(
+            title = strings.settingsBackgroundPlayback,
+            trailingTitle = if (batteryUnrestricted) "OK" else "!",
+            focused = !batteryUnrestricted,
+            backgroundColor = palette.surface,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = if (batteryUnrestricted) Icons.Default.BatteryChargingFull else Icons.Default.BatteryAlert,
+                        contentDescription = null,
+                        tint = if (batteryUnrestricted) palette.success else palette.error,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (batteryUnrestricted) {
+                            strings.settingsBatteryUnrestricted
+                        } else {
+                            strings.settingsBatteryOptimized
+                        },
+                        color = if (batteryUnrestricted) palette.success else palette.error,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+
+                TuiButton(
+                    label = strings.settingsDisableBatteryOpt,
+                    icon = Icons.Default.BatterySaver,
+                    primary = !batteryUnrestricted,
+                    onClick = { BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(context) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                if (isXiaomi) {
+                    Text(
+                        text = strings.settingsXiaomiTip,
+                        color = palette.textDim,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TuiButton(
+                            label = strings.settingsXiaomiBatteryBtn,
+                            icon = Icons.Default.Tune,
+                            onClick = { BatteryOptimizationHelper.openXiaomiBatterySettings(context) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        TuiButton(
+                            label = strings.settingsXiaomiAutoStartBtn,
+                            icon = Icons.Default.PlayCircleOutline,
+                            onClick = { BatteryOptimizationHelper.openXiaomiAutoStartSettings(context) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
         }

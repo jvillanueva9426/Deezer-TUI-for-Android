@@ -3,6 +3,7 @@ package com.deezertui.android.player
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
+import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -12,7 +13,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import com.google.common.util.concurrent.ListenableFuture
 import com.deezertui.android.core.AudioQuality
 import com.deezertui.android.core.CoverArtLoader
 import com.deezertui.android.core.DeezerApiClient
@@ -22,6 +22,7 @@ import com.deezertui.android.core.OfflineRepository
 import com.deezertui.android.core.RepeatMode
 import com.deezertui.android.core.TokenStore
 import com.deezertui.android.core.TrackData
+import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -70,15 +71,30 @@ class PlayerController(
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
     private var playJob: Job? = null
+    private var preloadJob: Job? = null
     private var tickerJob: Job? = null
     private var loggedCurrentTrack = false
     private var currentContextType = "search_page"
     private var currentContextId = "0"
+    private var preloadedNext: PreloadedItem? = null
+    private var retryCountForCurrentTrack = 0
+    private var lastKnownPositionMs = 0L
+
+    private data class PreloadedItem(
+        val queueIndex: Int,
+        val trackId: String,
+        val resolved: ResolvedPlayback,
+    )
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _state.update { it.copy(isPlaying = isPlaying) }
-            if (isPlaying) startTicker() else stopTicker()
+            if (isPlaying) {
+                retryCountForCurrentTrack = 0
+                startTicker()
+            } else {
+                stopTicker()
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -94,7 +110,59 @@ class PlayerController(
             }
         }
 
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) return
+            val preloaded = preloadedNext ?: return
+            if (mediaItem?.mediaId != preloaded.resolved.displayTrack.trackId) return
+
+            // Gapless transition succeeded without ever hitting STATE_ENDED, keeping the
+            // MediaSessionService continuously in foreground on Android 12-16 / MIUI.
+            preloadedNext = null
+            loggedCurrentTrack = false
+            retryCountForCurrentTrack = 0
+            lastKnownPositionMs = 0L
+
+            val player = exoPlayer
+            if (player != null) {
+                while (player.currentMediaItemIndex > 0) {
+                    player.removeMediaItem(0)
+                }
+            }
+
+            _state.update {
+                it.copy(
+                    currentTrack = preloaded.resolved.displayTrack,
+                    queueIndex = preloaded.queueIndex,
+                    activeQuality = preloaded.resolved.quality,
+                    isOfflinePlayback = preloaded.resolved.isOffline,
+                    positionMs = 0L,
+                    durationMs = preloaded.resolved.displayTrack.durationSecs * 1000L,
+                    isLoading = false,
+                    errorMessage = null,
+                )
+            }
+        }
+
         override fun onPlayerError(error: PlaybackException) {
+            val cur = _state.value
+            if (retryCountForCurrentTrack < MAX_TRACK_RETRIES && cur.queueIndex in cur.queue.indices) {
+                retryCountForCurrentTrack++
+                val attempt = retryCountForCurrentTrack
+                val resumePos = lastKnownPositionMs
+                val targetIdx = cur.queueIndex
+                _state.update { it.copy(isLoading = true, errorMessage = null) }
+                playJob?.cancel()
+                playJob = scope.launch {
+                    delay(if (attempt == 1) 800L else 2000L)
+                    loadAndPlayIndex(
+                        index = targetIdx,
+                        resumePositionMs = resumePos,
+                        isRetry = true,
+                    )
+                }
+                return
+            }
+
             _state.update {
                 it.copy(
                     isLoading = false,
@@ -109,6 +177,11 @@ class PlayerController(
     fun ensureExoPlayer(context: Context = appContext): ExoPlayer {
         exoPlayer?.let { return it }
         val player = DeezerPlaybackService.buildExoPlayer(context.applicationContext, eqProcessor)
+        player.repeatMode = if (_state.value.repeatMode == RepeatMode.ONE) {
+            Player.REPEAT_MODE_ONE
+        } else {
+            Player.REPEAT_MODE_OFF
+        }
         player.addListener(playerListener)
         exoPlayer = player
         return player
@@ -117,23 +190,42 @@ class PlayerController(
     /**
      * Bind cleanly to DeezerPlaybackService via Media3 MediaController so MediaSessionService
      * registers the platform MediaSession (lockscreen + notification bar controls) and manages
-     * foreground promotion safely without triggering Android's 5s FGS crash.
+     * foreground promotion safely. Automatically recovers if the service disconnects.
      */
     fun ensureMediaSessionConnected() {
+        if (mediaController?.isConnected == true) return
         if (controllerFuture != null) return
         runCatching {
             val token = SessionToken(
                 appContext,
                 ComponentName(appContext, DeezerPlaybackService::class.java),
             )
-            val future = MediaController.Builder(appContext, token).buildAsync()
+            val future = MediaController.Builder(appContext, token)
+                .setListener(
+                    object : MediaController.Listener {
+                        override fun onDisconnected(controller: MediaController) {
+                            mediaController = null
+                            controllerFuture = null
+                        }
+                    }
+                )
+                .buildAsync()
             controllerFuture = future
             future.addListener(
                 {
-                    runCatching { mediaController = future.get() }
+                    val result = runCatching { future.get() }
+                    if (result.isSuccess) {
+                        mediaController = result.getOrNull()
+                    } else {
+                        mediaController = null
+                        controllerFuture = null
+                    }
                 },
                 ContextCompat.getMainExecutor(appContext),
             )
+        }.onFailure {
+            controllerFuture = null
+            mediaController = null
         }
     }
 
@@ -160,6 +252,7 @@ class PlayerController(
             tracks
         }
         val actualIndex = if (_state.value.shuffleEnabled) 0 else safeIdx
+        clearPreloadedNext()
         _state.update {
             it.copy(
                 queue = queue,
@@ -176,6 +269,7 @@ class PlayerController(
             playTracks(listOf(track), 0)
             return
         }
+        clearPreloadedNext()
         val next = cur.queue.toMutableList()
         next.add((cur.queueIndex + 1).coerceAtMost(next.size), track)
         _state.update { it.copy(queue = next) }
@@ -193,6 +287,7 @@ class PlayerController(
     fun removeFromQueue(index: Int) {
         val cur = _state.value
         if (index !in cur.queue.indices) return
+        clearPreloadedNext()
         val next = cur.queue.toMutableList()
         next.removeAt(index)
         if (next.isEmpty()) {
@@ -212,6 +307,7 @@ class PlayerController(
 
     fun jumpToQueueIndex(index: Int) {
         if (index in _state.value.queue.indices) {
+            clearPreloadedNext()
             loadAndPlayIndex(index)
         }
     }
@@ -222,6 +318,7 @@ class PlayerController(
 
     fun togglePlayPause() {
         val player = ensureExoPlayer()
+        ensureMediaSessionConnected()
         if (player.isPlaying) {
             player.pause()
         } else if (player.mediaItemCount > 0) {
@@ -235,6 +332,7 @@ class PlayerController(
         val player = exoPlayer ?: return
         val clamped = positionMs.coerceIn(0L, _state.value.durationMs.coerceAtLeast(1L))
         player.seekTo(clamped)
+        lastKnownPositionMs = clamped
         _state.update { it.copy(positionMs = clamped) }
     }
 
@@ -252,11 +350,8 @@ class PlayerController(
     fun skipNext() {
         val cur = _state.value
         if (cur.queue.isEmpty()) return
-        val nextIdx = when {
-            cur.queueIndex + 1 < cur.queue.size -> cur.queueIndex + 1
-            cur.repeatMode == RepeatMode.ALL -> 0
-            else -> return
-        }
+        val nextIdx = computeNextIndex(cur) ?: return
+        clearPreloadedNext()
         loadAndPlayIndex(nextIdx)
     }
 
@@ -266,6 +361,7 @@ class PlayerController(
         val player = exoPlayer
         if (player != null && player.currentPosition > 3500L) {
             player.seekTo(0L)
+            lastKnownPositionMs = 0L
             _state.update { it.copy(positionMs = 0L) }
             return
         }
@@ -274,16 +370,25 @@ class PlayerController(
             cur.repeatMode == RepeatMode.ALL -> cur.queue.lastIndex
             else -> 0
         }
+        clearPreloadedNext()
         loadAndPlayIndex(prevIdx)
     }
 
     fun cycleRepeatMode() {
-        _state.update { it.copy(repeatMode = it.repeatMode.next()) }
+        val nextMode = _state.value.repeatMode.next()
+        _state.update { it.copy(repeatMode = nextMode) }
+        exoPlayer?.repeatMode = if (nextMode == RepeatMode.ONE) {
+            Player.REPEAT_MODE_ONE
+        } else {
+            Player.REPEAT_MODE_OFF
+        }
+        clearPreloadedNext()
     }
 
     fun toggleShuffle() {
         val cur = _state.value
         val nextShuffle = !cur.shuffleEnabled
+        clearPreloadedNext()
         if (nextShuffle && cur.queue.size > 1 && cur.queueIndex in cur.queue.indices) {
             val current = cur.queue[cur.queueIndex]
             val rest = cur.queue.filterIndexed { i, _ -> i != cur.queueIndex }.shuffled()
@@ -301,7 +406,10 @@ class PlayerController(
 
     fun stop() {
         playJob?.cancel()
+        clearPreloadedNext()
         stopTicker()
+        retryCountForCurrentTrack = 0
+        lastKnownPositionMs = 0L
         exoPlayer?.stop()
         exoPlayer?.clearMediaItems()
         _state.update {
@@ -314,6 +422,66 @@ class PlayerController(
 
     fun clearError() {
         _state.update { it.copy(errorMessage = null) }
+    }
+
+    private fun computeNextIndex(cur: PlaybackUiState): Int? {
+        if (cur.queue.isEmpty()) return null
+        return when {
+            cur.queueIndex + 1 < cur.queue.size -> cur.queueIndex + 1
+            cur.repeatMode == RepeatMode.ALL -> 0
+            else -> null
+        }
+    }
+
+    private fun clearPreloadedNext() {
+        preloadJob?.cancel()
+        preloadJob = null
+        preloadedNext = null
+        val player = exoPlayer ?: return
+        val curIdx = player.currentMediaItemIndex
+        if (curIdx >= 0) {
+            while (player.mediaItemCount > curIdx + 1) {
+                player.removeMediaItem(player.mediaItemCount - 1)
+            }
+        }
+    }
+
+    private fun maybePreloadNextTrack() {
+        val cur = _state.value
+        if (cur.repeatMode == RepeatMode.ONE) return
+        val nextIdx = computeNextIndex(cur) ?: return
+        val nextTrack = cur.queue.getOrNull(nextIdx) ?: return
+
+        if (preloadedNext?.queueIndex == nextIdx && preloadedNext?.trackId == nextTrack.trackId) {
+            return
+        }
+        if (preloadJob?.isActive == true) return
+
+        preloadJob = scope.launch {
+            runCatching {
+                val resolved = withShortWakeLock("DeezerPreload") {
+                    resolvePlayableUri(nextTrack)
+                }
+                val latest = _state.value
+                val expectedIdx = computeNextIndex(latest)
+                if (expectedIdx != nextIdx || latest.queue.getOrNull(nextIdx)?.trackId != nextTrack.trackId) {
+                    return@launch
+                }
+                val player = exoPlayer ?: return@launch
+                val curMediaIdx = player.currentMediaItemIndex
+                if (curMediaIdx < 0) return@launch
+
+                while (player.mediaItemCount > curMediaIdx + 1) {
+                    player.removeMediaItem(player.mediaItemCount - 1)
+                }
+                player.addMediaItem(buildMediaItem(resolved))
+                preloadedNext = PreloadedItem(
+                    queueIndex = nextIdx,
+                    trackId = nextTrack.trackId,
+                    resolved = resolved,
+                )
+            }
+        }
     }
 
     private fun onTrackEnded() {
@@ -334,19 +502,29 @@ class PlayerController(
         }
     }
 
-    private fun loadAndPlayIndex(index: Int) {
+    private fun loadAndPlayIndex(
+        index: Int,
+        resumePositionMs: Long = 0L,
+        isRetry: Boolean = false,
+    ) {
         val queue = _state.value.queue
         if (index !in queue.indices) return
         val requested = queue[index]
 
         playJob?.cancel()
-        loggedCurrentTrack = false
+        clearPreloadedNext()
+        if (!isRetry) {
+            loggedCurrentTrack = false
+            retryCountForCurrentTrack = 0
+            lastKnownPositionMs = 0L
+        }
+
         _state.update {
             it.copy(
                 currentTrack = requested,
                 queueIndex = index,
                 isLoading = true,
-                positionMs = 0L,
+                positionMs = resumePositionMs,
                 durationMs = requested.durationSecs * 1000L,
                 errorMessage = null,
             )
@@ -354,32 +532,13 @@ class PlayerController(
 
         playJob = scope.launch {
             try {
-                val resolved = resolvePlayableUri(requested)
+                val resolved = withShortWakeLock("DeezerResolve") {
+                    resolvePlayableUri(requested)
+                }
                 val player = ensureExoPlayer()
                 ensureMediaSessionConnected()
 
-                val metadata = MediaMetadata.Builder()
-                    .setTitle(resolved.displayTrack.title)
-                    .setDisplayTitle(resolved.displayTrack.title)
-                    .setArtist(resolved.displayTrack.artist)
-                    .setSubtitle(resolved.displayTrack.artist)
-                    .setAlbumTitle(resolved.displayTrack.album)
-                    .setIsPlayable(true)
-                    .apply {
-                        resolved.displayTrack.coverUrl(500)?.let {
-                            setArtworkUri(Uri.parse(it))
-                        }
-                        resolved.artworkBytes?.let { bytes ->
-                            setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
-                        }
-                    }
-                    .build()
-
-                val mediaItem = MediaItem.Builder()
-                    .setUri(resolved.uri)
-                    .setMediaId(resolved.displayTrack.trackId)
-                    .setMediaMetadata(metadata)
-                    .build()
+                val mediaItem = buildMediaItem(resolved)
 
                 _state.update {
                     it.copy(
@@ -390,7 +549,7 @@ class PlayerController(
                     )
                 }
 
-                player.setMediaItem(mediaItem)
+                player.setMediaItem(mediaItem, resumePositionMs.coerceAtLeast(0L))
                 player.prepare()
                 player.play()
             } catch (e: Exception) {
@@ -401,6 +560,48 @@ class PlayerController(
                         errorMessage = e.message ?: "Could not play track",
                     )
                 }
+            }
+        }
+    }
+
+    private fun buildMediaItem(resolved: ResolvedPlayback): MediaItem {
+        val metadata = MediaMetadata.Builder()
+            .setTitle(resolved.displayTrack.title)
+            .setDisplayTitle(resolved.displayTrack.title)
+            .setArtist(resolved.displayTrack.artist)
+            .setSubtitle(resolved.displayTrack.artist)
+            .setAlbumTitle(resolved.displayTrack.album)
+            .setIsPlayable(true)
+            .apply {
+                resolved.displayTrack.coverUrl(500)?.let {
+                    setArtworkUri(Uri.parse(it))
+                }
+                resolved.artworkBytes?.let { bytes ->
+                    setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                }
+            }
+            .build()
+
+        return MediaItem.Builder()
+            .setUri(resolved.uri)
+            .setMediaId(resolved.displayTrack.trackId)
+            .setMediaMetadata(metadata)
+            .build()
+    }
+
+    private suspend fun <T> withShortWakeLock(tag: String, block: suspend () -> T): T {
+        val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val wakeLock = runCatching {
+            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DeezerTUI:$tag")?.apply {
+                setReferenceCounted(false)
+                acquire(30_000L)
+            }
+        }.getOrNull()
+        return try {
+            block()
+        } finally {
+            runCatching {
+                if (wakeLock?.isHeld == true) wakeLock.release()
             }
         }
     }
@@ -417,7 +618,7 @@ class PlayerController(
         withContext(Dispatchers.IO) {
             coroutineScope {
                 val artworkDeferred = async {
-                    coverArtLoader.loadBytes(requested.coverUrl(500))
+                    coverArtLoader.loadNotificationArtworkBytes(requested.coverUrl(500))
                 }
 
                 // 1. Offline file first (works with zero network!)
@@ -468,7 +669,7 @@ class PlayerController(
                 )
                 val displayTrack = playableTrack.withIdentityOf(requested)
                 val artBytes = artworkDeferred.await()
-                    ?: coverArtLoader.loadBytes(displayTrack.coverUrl(500))
+                    ?: coverArtLoader.loadNotificationArtworkBytes(displayTrack.coverUrl(500))
 
                 ResolvedPlayback(
                     uri = streamUri,
@@ -488,7 +689,14 @@ class PlayerController(
                     val player = exoPlayer ?: return@launch
                     val pos = player.currentPosition.coerceAtLeast(0L)
                     val dur = player.duration.takeIf { it > 0 } ?: _state.value.durationMs
+                    lastKnownPositionMs = pos
                     _state.update { it.copy(positionMs = pos, durationMs = dur) }
+
+                    // Pre-resolve and enqueue the next track ~20s before the current track ends
+                    // so ExoPlayer transitions gaplessly without ever dropping the Foreground Service.
+                    if (dur > 0L && (dur - pos) <= PRELOAD_WINDOW_MS) {
+                        maybePreloadNextTrack()
+                    }
 
                     // Report listening history to Deezer after 30s (same as deezer-tui)
                     if (!loggedCurrentTrack && pos >= 30_000L && !_state.value.isOfflinePlayback) {
@@ -517,5 +725,10 @@ class PlayerController(
     private fun stopTicker() {
         tickerJob?.cancel()
         tickerJob = null
+    }
+
+    companion object {
+        private const val PRELOAD_WINDOW_MS = 20_000L
+        private const val MAX_TRACK_RETRIES = 2
     }
 }

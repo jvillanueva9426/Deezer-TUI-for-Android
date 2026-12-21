@@ -112,9 +112,20 @@ class DeezerPlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
         mediaSession
 
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        try {
+            super.onUpdateNotification(session, startInForegroundRequired)
+        } catch (_: IllegalStateException) {
+            // Guards against Android 12+ ForegroundServiceStartNotAllowedException if a background
+            // transition races with foreground promotion.
+        } catch (_: SecurityException) {
+            // Guards against OEM-specific FGS restrictions (e.g. MIUI/HyperOS).
+        }
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = mediaSession?.player
-        if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
+        if (player == null || !player.playWhenReady || player.playbackState == Player.STATE_IDLE || player.mediaItemCount == 0) {
             stopSelf()
         }
     }
@@ -174,7 +185,7 @@ class DeezerPlaybackService : MediaSessionService() {
                 .setMediaSourceFactory(DefaultMediaSourceFactory(DeezerDecryptingDataSource.Factory()))
                 .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
                 .setHandleAudioBecomingNoisy(true)
-                .setWakeMode(C.WAKE_MODE_LOCAL)
+                .setWakeMode(C.WAKE_MODE_NETWORK)
                 .build()
         }
     }

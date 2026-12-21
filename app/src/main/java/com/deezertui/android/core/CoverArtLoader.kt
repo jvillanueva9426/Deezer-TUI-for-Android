@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -20,6 +21,40 @@ class CoverArtLoader(context: Context) {
     }
 
     fun getCached(url: String): Bitmap? = memoryCache.get(url)
+
+    /**
+     * Fetch a Binder-safe JPEG thumbnail (max 256x256, ~15-45 KB) for MediaMetadata
+     * lockscreen/notification artwork to prevent Android's 1 MB Binder TransactionTooLargeException.
+     */
+    suspend fun loadNotificationArtworkBytes(url: String?): ByteArray? {
+        if (url.isNullOrBlank()) return null
+        return withContext(Dispatchers.IO) {
+            val raw = loadBytes(url) ?: return@withContext null
+            runCatching {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                    return@runCatching if (raw.size <= MAX_NOTIFICATION_ART_BYTES) raw else null
+                }
+                val opts = BitmapFactory.Options().apply {
+                    inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, 256)
+                }
+                val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size, opts) ?: return@runCatching null
+                try {
+                    val out = ByteArrayOutputStream()
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 80, out)
+                    val compressed = out.toByteArray()
+                    if (compressed.size <= MAX_NOTIFICATION_ART_BYTES) compressed else null
+                } finally {
+                    bmp.recycle()
+                }
+            }.getOrNull()
+        }
+    }
+
+    companion object {
+        private const val MAX_NOTIFICATION_ART_BYTES = 128 * 1024
+    }
 
     /**
      * Fetch raw JPEG bytes (from disk cache or network) for MediaMetadata lockscreen artwork.

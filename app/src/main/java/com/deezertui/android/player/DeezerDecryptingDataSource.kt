@@ -48,7 +48,7 @@ class DeezerDecryptingDataSource : BaseDataSource(/* isNetwork = */ true) {
     private var inputStream: InputStream? = null
     private var currentUri: Uri? = null
 
-    private var trackKey: ByteArray = ByteArray(16)
+    private var blockDecryptor: DeezerCrypto.BlockDecryptor? = null
     private val blockBuf = ByteArray(DeezerCrypto.BLOCK_SIZE)
     private var blockValidLen = 0
     private var blockCursor = 0
@@ -83,7 +83,8 @@ class DeezerDecryptingDataSource : BaseDataSource(/* isNetwork = */ true) {
         } catch (e: Exception) {
             throw IOException("Failed to obtain Deezer master key: ${e.message}", e)
         }
-        trackKey = DeezerCrypto.deriveTrackKey(trackId, masterKey)
+        val trackKey = DeezerCrypto.deriveTrackKey(trackId, masterKey)
+        blockDecryptor = DeezerCrypto.BlockDecryptor(trackKey)
 
         transferInitializing(dataSpec)
 
@@ -204,12 +205,11 @@ class DeezerDecryptingDataSource : BaseDataSource(/* isNetwork = */ true) {
         }
         if (filled == DeezerCrypto.BLOCK_SIZE) {
             try {
-                DeezerCrypto.decryptBlockInPlace(
+                blockDecryptor?.decryptBlockInPlace(
                     buffer = blockBuf,
                     offset = 0,
                     length = filled,
                     blockIdx = currentBlockIdx,
-                    trackKey = trackKey,
                 )
             } catch (e: Exception) {
                 throw IOException("Failed to decrypt block $currentBlockIdx: ${e.message}", e)
@@ -248,6 +248,7 @@ class DeezerDecryptingDataSource : BaseDataSource(/* isNetwork = */ true) {
             inputStream = null
             connection?.disconnect()
             connection = null
+            blockDecryptor = null
             blockValidLen = 0
             blockCursor = 0
             if (opened) {
