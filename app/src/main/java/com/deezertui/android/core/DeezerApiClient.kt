@@ -1208,7 +1208,8 @@ class DeezerApiClient {
             connectTimeout = 10_000
             readTimeout = 30_000
             setRequestProperty("User-Agent", USER_AGENT)
-            instanceFollowRedirects = true
+            // Do not auto-follow redirects when carrying authenticated session cookies
+            instanceFollowRedirects = !includeCookies
         }
         if (includeCookies) {
             val cookieHeader = buildCookieHeader(url.toURI())
@@ -1230,6 +1231,8 @@ class DeezerApiClient {
         cookieManager.put(uri, headerFields)
     }
 
+    private fun sanitizeUrlForError(urlStr: String): String = urlStr.substringBefore('?')
+
     private fun postJson(urlStr: String, payload: JSONObject, includeCookies: Boolean): JSONObject {
         val conn = openConnection(urlStr, "POST", includeCookies).apply {
             setRequestProperty("Content-Type", "application/json")
@@ -1245,7 +1248,7 @@ class DeezerApiClient {
         } catch (e: DeezerException) {
             throw e
         } catch (e: Exception) {
-            throw DeezerException.Http("POST $urlStr failed: ${e.message}", e)
+            throw DeezerException.Http("POST ${sanitizeUrlForError(urlStr)} failed: ${e.message}", e)
         } finally {
             conn.disconnect()
         }
@@ -1262,7 +1265,7 @@ class DeezerApiClient {
             val raw = readBody(conn)
             return JSONObject(raw)
         } catch (e: Exception) {
-            throw DeezerException.Http("POST $urlStr failed: ${e.message}", e)
+            throw DeezerException.Http("POST ${sanitizeUrlForError(urlStr)} failed: ${e.message}", e)
         } finally {
             conn.disconnect()
         }
@@ -1273,7 +1276,7 @@ class DeezerApiClient {
         return try {
             JSONObject(raw)
         } catch (e: Exception) {
-            throw DeezerException.Http("Invalid JSON from $urlStr: ${e.message}", e)
+            throw DeezerException.Http("Invalid JSON from ${sanitizeUrlForError(urlStr)}: ${e.message}", e)
         }
     }
 
@@ -1283,13 +1286,13 @@ class DeezerApiClient {
             val code = conn.responseCode
             val raw = readBody(conn)
             if (code !in 200..299) {
-                throw DeezerException.Http("HTTP $code from $urlStr")
+                throw DeezerException.Http("HTTP $code from ${sanitizeUrlForError(urlStr)}")
             }
             return raw
         } catch (e: DeezerException) {
             throw e
         } catch (e: Exception) {
-            throw DeezerException.Http("GET $urlStr failed: ${e.message}", e)
+            throw DeezerException.Http("GET ${sanitizeUrlForError(urlStr)} failed: ${e.message}", e)
         } finally {
             conn.disconnect()
         }

@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Process
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
@@ -104,7 +105,29 @@ class DeezerPlaybackService : MediaSessionService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val sessionCallback = object : MediaSession.Callback {
+            override fun onConnect(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+            ): MediaSession.ConnectionResult {
+                val isOwnApp = controller.packageName == packageName ||
+                    controller.uid == Process.myUid()
+                val isSystemOrTrusted = session.isMediaNotificationController(controller) ||
+                    session.isAutoCompanionController(controller) ||
+                    session.isAutomotiveController(controller) ||
+                    controller.uid == Process.SYSTEM_UID ||
+                    controller.packageName == "com.android.systemui" ||
+                    controller.packageName == "com.android.bluetooth"
+                return if (isOwnApp || isSystemOrTrusted) {
+                    super.onConnect(session, controller)
+                } else {
+                    MediaSession.ConnectionResult.reject()
+                }
+            }
+        }
+
         mediaSession = MediaSession.Builder(this, forwardingPlayer)
+            .setCallback(sessionCallback)
             .setSessionActivity(sessionActivityIntent)
             .build()
     }

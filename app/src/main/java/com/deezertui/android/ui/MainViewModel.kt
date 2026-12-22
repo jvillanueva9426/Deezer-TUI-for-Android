@@ -8,6 +8,7 @@ import androidx.media3.common.util.UnstableApi
 import com.deezertui.android.DeezerApp
 import com.deezertui.android.core.*
 import com.deezertui.android.player.PlaybackUiState
+import com.deezertui.android.ui.screens.clearWebViewSession
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -257,6 +258,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun handleDeepLink(uriString: String?) {
         if (uriString.isNullOrBlank()) return
         val arl = DeezerCrypto.parseArlInput(uriString) ?: return
+        // Prevent silent session replacement (Login CSRF) when already authenticated
+        if (_ui.value.auth is AuthState.Authenticated) {
+            showMessage(
+                if (_ui.value.language == AppLanguage.ES) {
+                    "Cierra sesión o usa Ajustes para cambiar tu token ARL"
+                } else {
+                    "Log out or use Settings to replace your active ARL token"
+                }
+            )
+            return
+        }
         loginWithExactArl(arl)
     }
 
@@ -293,6 +305,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         playerController.stop()
         api.logout()
         tokenStore.setArl(null)
+        clearWebViewSession()
         _ui.update {
             it.copy(
                 auth = AuthState.LoggedOut(),

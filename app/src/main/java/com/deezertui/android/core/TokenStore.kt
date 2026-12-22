@@ -2,37 +2,121 @@ package com.deezertui.android.core
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Persistent storage for the user's Deezer ARL token and app preferences.
  *
- * Guarantees the ARL token is stored verbatim and untouched across app updates,
- * theme changes, audio quality updates, and equalizer edits. Also supports
- * importing/exporting desktop `deezer-tui` compatible `config.json`.
+ * Guarantees the ARL token is returned verbatim and untouched across app updates,
+ * theme changes, audio quality updates, and equalizer edits, while encrypting it at rest
+ * with Android Keystore (AES-256-GCM) and transparently migrating legacy plaintext values.
+ * Also supports importing/exporting desktop `deezer-tui` compatible `config.json`.
  */
 class TokenStore(context: Context) {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    @Volatile
+    private var memoryFallbackArl: String? = null
+
     @Synchronized
-    fun getArl(): String? = prefs.getString(KEY_ARL, null)?.takeIf { it.isNotEmpty() }
+    fun getArl(): String? {
+        memoryFallbackArl?.let { return it }
+        val stored = prefs.getString(KEY_ARL, null)?.takeIf { it.isNotEmpty() } ?: return null
+        if (stored.startsWith(ENC_PREFIX)) {
+            return decryptArl(stored)
+        }
+        // Transparent migration from legacy plaintext ARL without losing the user's session
+        encryptArl(stored)?.let { encrypted ->
+            prefs.edit().putString(KEY_ARL, encrypted).apply()
+        }
+        return stored
+    }
 
     /**
-     * Stores the exact ARL string intact (without modifying or re-encoding it).
+     * Stores the exact ARL string intact, encrypted at rest with Android Keystore AES-256-GCM.
+     * Never falls back to writing plaintext to disk if Keystore fails; retries key creation once
+     * and falls back to volatile in-memory storage only.
      */
     @Synchronized
     fun setArl(arl: String?) {
         val editor = prefs.edit()
         if (arl.isNullOrEmpty()) {
+            memoryFallbackArl = null
             editor.remove(KEY_ARL)
             editor.remove(KEY_FAMILY_PROFILE_ID)
         } else {
-            editor.putString(KEY_ARL, arl)
+            val encrypted = encryptArl(arl) ?: run {
+                resetAesKey()
+                encryptArl(arl)
+            }
+            if (encrypted != null) {
+                memoryFallbackArl = null
+                editor.putString(KEY_ARL, encrypted)
+            } else {
+                memoryFallbackArl = arl
+                editor.remove(KEY_ARL)
+            }
         }
         editor.apply()
     }
+
+    private fun resetAesKey() {
+        runCatching {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            if (keyStore.containsAlias(KEYSTORE_ALIAS)) {
+                keyStore.deleteEntry(KEYSTORE_ALIAS)
+            }
+        }
+    }
+
+    private fun getOrCreateAesKey(): SecretKey {
+        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        (keyStore.getKey(KEYSTORE_ALIAS, null) as? SecretKey)?.let { return it }
+
+        val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        val spec = KeyGenParameterSpec.Builder(
+            KEYSTORE_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        keyGen.init(spec)
+        return keyGen.generateKey()
+    }
+
+    private fun encryptArl(plainArl: String): String? = runCatching {
+        val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateAesKey())
+        val ivB64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+        val ctB64 = Base64.encodeToString(
+            cipher.doFinal(plainArl.toByteArray(Charsets.UTF_8)),
+            Base64.NO_WRAP,
+        )
+        "$ENC_PREFIX$ivB64:$ctB64"
+    }.getOrNull()
+
+    private fun decryptArl(encoded: String): String? = runCatching {
+        val payload = encoded.removePrefix(ENC_PREFIX)
+        val parts = payload.split(':', limit = 2)
+        if (parts.size != 2) return null
+        val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+        val ct = Base64.decode(parts[1], Base64.NO_WRAP)
+        val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateAesKey(), GCMParameterSpec(128, iv))
+        String(cipher.doFinal(ct), Charsets.UTF_8)
+    }.getOrNull()
 
     @Synchronized
     fun getFamilyProfileId(): Long? =
@@ -163,6 +247,10 @@ class TokenStore(context: Context) {
 
     companion object {
         private const val PREFS_NAME = "deezer_tui_android_config"
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val KEYSTORE_ALIAS = "deezer_tui_arl_aes256_gcm"
+        private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val ENC_PREFIX = "enc:v1:"
         private const val KEY_ARL = "arl"
         private const val KEY_FAMILY_PROFILE_ID = "family_profile_id"
         private const val KEY_QUALITY = "quality"

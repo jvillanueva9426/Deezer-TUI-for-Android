@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
@@ -301,6 +302,17 @@ fun LoginScreen(
     }
 }
 
+internal fun clearWebViewSession() {
+    runCatching {
+        val cm = CookieManager.getInstance()
+        cm.removeAllCookies(null)
+        cm.flush()
+    }
+    runCatching {
+        WebStorage.getInstance().deleteAllData()
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun WebLoginScreen(
@@ -309,6 +321,17 @@ fun WebLoginScreen(
 ) {
     val palette = LocalDeezerPalette.current
     var captured by remember { mutableStateOf(false) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                webViewRef?.stopLoading()
+                webViewRef?.destroy()
+            }
+            webViewRef = null
+        }
+    }
 
     fun tryCaptureFromCookies(): Boolean {
         val cm = CookieManager.getInstance()
@@ -319,6 +342,7 @@ fun WebLoginScreen(
         val arl = DeezerCrypto.parseArlInput(cookies)
         if (arl != null && !captured) {
             captured = true
+            clearWebViewSession()
             onArlCaptured(arl)
             return true
         }
@@ -356,8 +380,11 @@ fun WebLoginScreen(
             factory = { ctx ->
                 CookieManager.getInstance().setAcceptCookie(true)
                 WebView(ctx).apply {
+                    webViewRef = this
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
                     settings.userAgentString =
                         "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -366,16 +393,19 @@ fun WebLoginScreen(
                             view: WebView?,
                             request: WebResourceRequest?,
                         ): Boolean {
-                            val url = request?.url?.toString() ?: return false
+                            val uri = request?.url ?: return true
+                            val url = uri.toString()
                             if (url.startsWith("deezer://autolog/", ignoreCase = true)) {
                                 val arl = DeezerCrypto.parseArlInput(url)
                                 if (arl != null && !captured) {
                                     captured = true
+                                    clearWebViewSession()
                                     onArlCaptured(arl)
                                 }
                                 return true
                             }
-                            return false
+                            // Only allow HTTPS navigation inside the login WebView (blocks file://, content://, intent://, http://)
+                            return !uri.scheme.equals("https", ignoreCase = true)
                         }
 
                         override fun onPageFinished(view: WebView?, url: String?) {

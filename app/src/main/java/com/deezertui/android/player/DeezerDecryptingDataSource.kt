@@ -66,7 +66,7 @@ class DeezerDecryptingDataSource : BaseDataSource(/* isNetwork = */ true) {
             } else {
                 DefaultHttpDataSource.Factory()
                     .setUserAgent(USER_AGENT)
-                    .setAllowCrossProtocolRedirects(true)
+                    .setAllowCrossProtocolRedirects(false)
                     .createDataSource()
             }
             delegateSource = delegate

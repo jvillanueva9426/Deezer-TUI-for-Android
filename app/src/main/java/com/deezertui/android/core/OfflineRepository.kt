@@ -96,7 +96,21 @@ class OfflineRepository(context: Context) {
         tmp.renameTo(indexFile)
     }
 
-    fun trackFile(trackId: String): File = File(tracksDir, "$trackId.audio")
+    private fun safeTrackFile(trackId: String, suffix: String): File {
+        val safeId = if (SAFE_TRACK_ID_REGEX.matches(trackId)) {
+            trackId
+        } else {
+            DeezerCrypto.md5Hex(trackId.toByteArray(Charsets.UTF_8))
+        }
+        val baseDir = tracksDir.canonicalFile
+        val candidate = File(baseDir, "$safeId$suffix").canonicalFile
+        require(candidate.path.startsWith(baseDir.path + File.separator)) {
+            "Invalid offline track path"
+        }
+        return candidate
+    }
+
+    fun trackFile(trackId: String): File = safeTrackFile(trackId, ".audio")
 
     fun hasOfflineAudio(trackId: String): Boolean = trackFile(trackId).let { it.exists() && it.length() > 0 }
 
@@ -115,7 +129,7 @@ class OfflineRepository(context: Context) {
         val fullTrack = api.ensureTrackToken(track)
         tracksDir.mkdirs()
         val target = trackFile(fullTrack.trackId)
-        val tmp = File(tracksDir, "${fullTrack.trackId}.audio.tmp")
+        val tmp = safeTrackFile(fullTrack.trackId, ".audio.tmp")
         val actualQuality: AudioQuality
 
         try {
@@ -360,5 +374,9 @@ class OfflineRepository(context: Context) {
             coverUrl = o.optString("cover_url"),
             tracks = tracks,
         )
+    }
+
+    companion object {
+        private val SAFE_TRACK_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,64}$")
     }
 }

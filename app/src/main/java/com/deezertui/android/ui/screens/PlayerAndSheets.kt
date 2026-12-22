@@ -1,10 +1,15 @@
 package com.deezertui.android.ui.screens
 
+import android.app.Activity
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.PersistableBundle
+import android.view.WindowManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -62,9 +67,20 @@ import com.deezertui.android.ui.i18n.AppStrings
 import com.deezertui.android.ui.theme.LocalDeezerPalette
 import kotlin.math.roundToInt
 
-private fun copyToClipboard(context: Context, label: String, text: String) {
+private fun copyToClipboard(
+    context: Context,
+    label: String,
+    text: String,
+    sensitive: Boolean = false,
+) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    cm.setPrimaryClip(ClipData.newPlainText(label, text))
+    val clip = ClipData.newPlainText(label, text)
+    if (sensitive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        clip.description.extras = PersistableBundle().apply {
+            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
+    }
+    cm.setPrimaryClip(clip)
 }
 
 /**
@@ -873,6 +889,19 @@ fun SettingsScreen(
     }
     val isXiaomi = remember { BatteryOptimizationHelper.isXiaomiDevice() }
 
+    DisposableEffect(revealToken, editingToken) {
+        val window = (context as? Activity)?.window
+        val shouldProtect = revealToken || editingToken
+        if (shouldProtect) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        onDispose {
+            if (shouldProtect) {
+                window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -954,7 +983,7 @@ fun SettingsScreen(
                         icon = Icons.Default.ContentCopy,
                         onClick = {
                             if (!currentArl.isNullOrEmpty()) {
-                                copyToClipboard(context, "ARL", currentArl)
+                                copyToClipboard(context, "ARL", currentArl, sensitive = true)
                                 onToast("Token ARL copiado intacto")
                             }
                         },
@@ -964,7 +993,7 @@ fun SettingsScreen(
                         label = "config.json",
                         icon = Icons.Default.Code,
                         onClick = {
-                            copyToClipboard(context, "deezer-tui config", onExportDesktopConfig())
+                            copyToClipboard(context, "deezer-tui config", onExportDesktopConfig(), sensitive = true)
                             onToast("config.json copiado")
                         },
                         modifier = Modifier.weight(1f),

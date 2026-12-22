@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.0.2] - 2026-12-21
+
+### Seguridad (Auditoría OWASP MASVS / MASTG)
+- **Cifrado del token ARL en reposo** mediante **Android Keystore (`AES-256-GCM`)** con migración transparente desde versiones anteriores y sin fallback silencioso a texto plano en disco.
+- **HTTPS obligatorio**: `cleartextTrafficPermitted="false"`, bloqueo de redirecciones entre protocolos (`https://` → `http://`) y bloqueo de redirecciones automáticas en peticiones autenticadas con cookies.
+- **Endurecimiento de WebView y cierre de sesión real**: limpieza de `CookieManager` y `WebStorage` al capturar el ARL y en `logout()`, desactivación de acceso a archivos/contenido local, bloqueo de esquemas no-HTTPS y destrucción del `WebView` al desmontarse.
+- **Protección contra Login CSRF en Deep Links (`deezer://autolog/`)**, prevención de **Path Traversal** en descargas offline, ocultamiento de `api_token` en mensajes de error HTTP, marcado sensible (`EXTRA_IS_SENSITIVE`) al copiar credenciales y `FLAG_SECURE` temporal al revelar/editar el ARL.
+- **Filtro `MediaSession.Callback.onConnect()`** en `DeezerPlaybackService`, caché de carátulas con `SHA-256`, minificación R8 (`isMinifyEnabled = true`, `isShrinkResources = true`) y soporte de `signingConfig` de producción por variables de entorno.
+
 ## [1.0.1] - 2026-12-21
 
 ### Estabilidad de reproducción en segundo plano y ahorro de batería

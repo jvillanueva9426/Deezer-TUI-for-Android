@@ -10,6 +10,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 /**
  * Lightweight two-tier (memory LRU + disk) cover artwork loader with zero extra dependencies.
@@ -52,6 +53,17 @@ class CoverArtLoader(context: Context) {
         }
     }
 
+    private fun cacheFileFor(url: String): File {
+        val digest = MessageDigest.getInstance("SHA-256").digest(url.toByteArray(Charsets.UTF_8))
+        val sb = StringBuilder(digest.size * 2)
+        for (b in digest) {
+            val v = b.toInt() and 0xFF
+            if (v < 16) sb.append('0')
+            sb.append(v.toString(16))
+        }
+        return File(diskDir, "$sb.jpg")
+    }
+
     companion object {
         private const val MAX_NOTIFICATION_ART_BYTES = 128 * 1024
     }
@@ -62,7 +74,7 @@ class CoverArtLoader(context: Context) {
     suspend fun loadBytes(url: String?): ByteArray? {
         if (url.isNullOrBlank()) return null
         return withContext(Dispatchers.IO) {
-            val file = File(diskDir, DeezerCrypto.md5Hex(url.toByteArray()) + ".jpg")
+            val file = cacheFileFor(url)
             if (file.exists() && file.length() > 0) {
                 runCatching { return@withContext file.readBytes() }
             }
@@ -94,7 +106,7 @@ class CoverArtLoader(context: Context) {
         memoryCache.get(url)?.let { return it }
 
         return withContext(Dispatchers.IO) {
-            val file = File(diskDir, DeezerCrypto.md5Hex(url.toByteArray()) + ".jpg")
+            val file = cacheFileFor(url)
             if (file.exists() && file.length() > 0) {
                 val bmp = runCatching { decodeDownsampledFile(file) }.getOrNull()
                 if (bmp != null) {
