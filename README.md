@@ -26,7 +26,7 @@
 
 ### Opción 2: Instalar por ADB
 ```powershell
-adb install releases\deezer-tui-android-v1.0.2.apk
+adb install releases\v1.0.2\deezer-tui-android-v1.0.2-universal.apk
 ```
 
 ## Inicio de sesión (Token ARL intacto)

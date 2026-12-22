@@ -11,4 +11,5 @@
 *.jks
 *.keystore
 /releases/*.apk
+/releases/**/*.apk
 
