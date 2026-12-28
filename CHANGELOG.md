@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.0.3] - 2026-12-28
+
+### Nuevas funciones y mejoras
+- **Quitar canciones de playlists**: añadida la opción *"Quitar de esta playlist"* en el menú de opciones (`⋮`) de cada canción dentro de playlists propias o colaborativas, con actualización inmediata de la lista y validación de permisos (`canEdit`).
+- **Auto-actualizador integrado (GitHub Releases)**: la app comprueba automáticamente nuevas versiones en GitHub Releases (y manualmente desde **Ajustes → Actualizaciones**), selecciona el APK óptimo para la ABI del dispositivo (con respaldo `universal`), muestra las notas de la versión, descarga con barra de progreso e instala directamente mediante `FileProvider`.
+
 ## [1.0.2] - 2026-12-21
 
 ### Seguridad (Auditoría OWASP MASVS / MASTG)

@@ -833,6 +833,13 @@ class DeezerApiClient {
         val tracks = if (songs != null) parseTrackArray(songs) else emptyList()
         val nbTracks = data?.let { parseJsonLong(it.opt("NB_SONG")) }?.takeIf { it > 0 }
             ?: tracks.size.toLong()
+        val ownerId = currentSession?.userId?.toString()
+        val parentId = data?.let { parseJsonIdString(it.opt("PARENT_USER_ID")) }.orEmpty()
+        val status = data?.let { parseJsonLong(it.opt("STATUS")) } ?: 0L
+        val ptype = data?.optString("TYPE", "").orEmpty()
+        val isOwner = !ownerId.isNullOrEmpty() && parentId == ownerId
+        val isCollab = status == 2L
+        val canEdit = !ptype.equals("loved", ignoreCase = true) && (isOwner || isCollab)
 
         PlaylistDetail(
             playlistId = playlistId,
@@ -841,6 +848,7 @@ class DeezerApiClient {
             nbTracks = nbTracks,
             coverUrl = coverUrl,
             tracks = tracks,
+            canEdit = canEdit,
         )
     }
 

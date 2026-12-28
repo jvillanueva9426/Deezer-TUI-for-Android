@@ -422,6 +422,7 @@ data class PlaylistDetail(
     val nbTracks: Long,
     val coverUrl: String = "",
     val tracks: List<TrackData>,
+    val canEdit: Boolean = false,
 )
 
 enum class PlaylistSortMode(val labelEs: String, val labelEn: String) {

@@ -2,13 +2,16 @@ package com.deezertui.android
 
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
+import com.deezertui.android.core.AppUpdater
 import com.deezertui.android.core.AudioQuality
 import com.deezertui.android.core.DeezerCrypto
 import com.deezertui.android.core.EqPreset
 import com.deezertui.android.core.EqSettings
+import com.deezertui.android.core.ReleaseAsset
 import com.deezertui.android.player.TenBandEqAudioProcessor
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -132,5 +135,32 @@ class DeezerCoreTests {
             sum += v * v
         }
         return sqrt(sum / (samples.size - start))
+    }
+
+    @Test
+    fun appUpdaterSemanticVersionComparison() {
+        assertTrue(AppUpdater.isNewerVersion("v1.0.3", "1.0.2"))
+        assertTrue(AppUpdater.isNewerVersion("1.1.0", "1.0.9"))
+        assertTrue(AppUpdater.isNewerVersion("2.0.0", "1.9.9"))
+        assertFalse(AppUpdater.isNewerVersion("v1.0.2", "1.0.2"))
+        assertFalse(AppUpdater.isNewerVersion("1.0.1", "1.0.2"))
+    }
+
+    @Test
+    fun appUpdaterSelectsBestApkForDeviceAbi() {
+        val assets = listOf(
+            ReleaseAsset("deezer-tui-android-v1.0.3-armeabi-v7a.apk", "https://example.com/v7a.apk", 10L),
+            ReleaseAsset("deezer-tui-android-v1.0.3-arm64-v8a.apk", "https://example.com/v8a.apk", 11L),
+            ReleaseAsset("deezer-tui-android-v1.0.3-universal.apk", "https://example.com/uni.apk", 15L),
+            ReleaseAsset("checksums.sha256", "https://example.com/sha256", 1L),
+        )
+        assertEquals(
+            "deezer-tui-android-v1.0.3-arm64-v8a.apk",
+            AppUpdater.selectBestApkAsset(assets, listOf("arm64-v8a", "armeabi-v7a"))?.name,
+        )
+        assertEquals(
+            "deezer-tui-android-v1.0.3-universal.apk",
+            AppUpdater.selectBestApkAsset(assets, listOf("x86_64"))?.name,
+        )
     }
 }

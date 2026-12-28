@@ -195,6 +195,29 @@ class TokenStore(context: Context) {
             .apply()
     }
 
+    @Synchronized
+    fun getLastUpdateCheckMs(): Long = prefs.getLong(KEY_LAST_UPDATE_CHECK_MS, 0L)
+
+    @Synchronized
+    fun setLastUpdateCheckMs(timestampMs: Long) {
+        prefs.edit().putLong(KEY_LAST_UPDATE_CHECK_MS, timestampMs).apply()
+    }
+
+    @Synchronized
+    fun getSkippedUpdateVersion(): String? =
+        prefs.getString(KEY_SKIPPED_UPDATE_VERSION, null)?.takeIf { it.isNotBlank() }
+
+    @Synchronized
+    fun setSkippedUpdateVersion(version: String?) {
+        val editor = prefs.edit()
+        if (version.isNullOrBlank()) {
+            editor.remove(KEY_SKIPPED_UPDATE_VERSION)
+        } else {
+            editor.putString(KEY_SKIPPED_UPDATE_VERSION, version)
+        }
+        editor.apply()
+    }
+
     /**
      * Export a `config.json` compatible with desktop `deezer-tui`, keeping the ARL intact.
      */
@@ -261,5 +284,7 @@ class TokenStore(context: Context) {
         private const val KEY_EQ_PRESET = "eq_preset"
         private const val KEY_EQ_PREAMP = "eq_preamp"
         private const val KEY_EQ_GAINS = "eq_gains"
+        private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
+        private const val KEY_SKIPPED_UPDATE_VERSION = "skipped_update_version"
     }
 }

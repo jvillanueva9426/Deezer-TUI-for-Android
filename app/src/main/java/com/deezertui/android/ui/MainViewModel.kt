@@ -103,6 +103,14 @@ data class AppUiState(
     val writablePlaylists: List<PlaylistData> = emptyList(),
     val showCreatePlaylistDialog: Boolean = false,
     val statusMessage: String? = null,
+
+    // In-App Updater (GitHub Releases)
+    val availableUpdate: AppUpdateInfo? = null,
+    val showUpdateDialog: Boolean = false,
+    val checkingUpdate: Boolean = false,
+    val updateDownloadProgress: Float? = null,
+    val downloadedUpdateApkPath: String? = null,
+    val updateError: String? = null,
 )
 
 @OptIn(UnstableApi::class)
@@ -131,6 +139,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         autoLoginIfSaved()
+        viewModelScope.launch {
+            AppUpdater.cleanupOldUpdates(app)
+            checkForUpdates(manual = false)
+        }
     }
 
     // ── Auth & Token Management (Token stays 100% intact) ────────────────────
@@ -622,6 +634,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun navigateBack(): Boolean {
         val cur = _ui.value
         return when {
+            cur.showUpdateDialog && cur.updateDownloadProgress == null -> { _ui.update { it.copy(showUpdateDialog = false) }; true }
             cur.showWebLogin -> { _ui.update { it.copy(showWebLogin = false) }; true }
             cur.sidebarDrawerOpen -> { _ui.update { it.copy(sidebarDrawerOpen = false) }; true }
             cur.contextTrack != null -> { _ui.update { it.copy(contextTrack = null) }; true }
@@ -727,6 +740,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showMessage("Ya estaba en ${playlist.title}")
             } catch (e: Exception) {
                 showMessage(e.message ?: "Error añadiendo a playlist")
+            }
+        }
+    }
+
+    fun removeTrackFromPlaylist(playlistId: String, track: TrackData) {
+        viewModelScope.launch {
+            try {
+                api.removeFromPlaylist(playlistId, listOf(track.trackId))
+                replaceTopDetail { route ->
+                    if (route is DetailRoute.Playlist && route.playlistId == playlistId && route.detail != null) {
+                        val updatedTracks = route.detail.tracks.filterNot { it.trackId == track.trackId }
+                        route.copy(
+                            detail = route.detail.copy(
+                                tracks = updatedTracks,
+                                nbTracks = updatedTracks.size.toLong(),
+                            )
+                        )
+                    } else {
+                        route
+                    }
+                }
+                showMessage(
+                    if (_ui.value.language == AppLanguage.ES) {
+                        "Quitado de la playlist: ${track.title}"
+                    } else {
+                        "Removed from playlist: ${track.title}"
+                    }
+                )
+            } catch (e: Exception) {
+                showMessage(
+                    e.message ?: if (_ui.value.language == AppLanguage.ES) {
+                        "Error quitando canción de la playlist"
+                    } else {
+                        "Error removing track from playlist"
+                    }
+                )
             }
         }
     }
@@ -914,5 +963,117 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun consumeMessage() {
         _ui.update { it.copy(statusMessage = null) }
+    }
+
+    // ── In-App Updates (GitHub Releases) ─────────────────────────────────────
+
+    fun checkForUpdates(manual: Boolean) {
+        if (_ui.value.checkingUpdate) return
+        val now = System.currentTimeMillis()
+        if (!manual) {
+            val lastCheck = tokenStore.getLastUpdateCheckMs()
+            if (lastCheck > 0L && (now - lastCheck) < AppUpdater.AUTO_CHECK_INTERVAL_MS) {
+                return
+            }
+        }
+        viewModelScope.launch {
+            _ui.update { it.copy(checkingUpdate = true, updateError = null) }
+            try {
+                val update = AppUpdater.checkLatestRelease()
+                tokenStore.setLastUpdateCheckMs(System.currentTimeMillis())
+                if (update != null) {
+                    val skipped = tokenStore.getSkippedUpdateVersion()
+                    val shouldShow = manual || skipped != update.versionName
+                    _ui.update {
+                        it.copy(
+                            checkingUpdate = false,
+                            availableUpdate = update,
+                            showUpdateDialog = shouldShow,
+                            downloadedUpdateApkPath = null,
+                            updateDownloadProgress = null,
+                            updateError = null,
+                        )
+                    }
+                } else {
+                    _ui.update { it.copy(checkingUpdate = false, availableUpdate = null) }
+                    if (manual) {
+                        showMessage(
+                            if (_ui.value.language == AppLanguage.ES) {
+                                "Ya tienes la última versión"
+                            } else {
+                                "You're up to date"
+                            }
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                _ui.update { it.copy(checkingUpdate = false) }
+                if (manual) {
+                    showMessage(
+                        if (_ui.value.language == AppLanguage.ES) {
+                            "No se pudo comprobar actualizaciones: ${e.message}"
+                        } else {
+                            "Failed to check for updates: ${e.message}"
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun openUpdateDialog() {
+        if (_ui.value.availableUpdate != null) {
+            _ui.update { it.copy(showUpdateDialog = true, updateError = null) }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        if (_ui.value.updateDownloadProgress != null) return
+        _ui.update { it.copy(showUpdateDialog = false, updateError = null) }
+    }
+
+    fun skipAvailableUpdate() {
+        val version = _ui.value.availableUpdate?.versionName
+        if (version != null) {
+            tokenStore.setSkippedUpdateVersion(version)
+        }
+        _ui.update { it.copy(showUpdateDialog = false, updateError = null) }
+    }
+
+    fun downloadAvailableUpdate() {
+        val update = _ui.value.availableUpdate ?: return
+        if (_ui.value.updateDownloadProgress != null) return
+        viewModelScope.launch {
+            _ui.update {
+                it.copy(
+                    updateDownloadProgress = 0f,
+                    downloadedUpdateApkPath = null,
+                    updateError = null,
+                )
+            }
+            try {
+                val apkFile = AppUpdater.downloadApk(app, update) { downloaded, total ->
+                    val fraction = if (total > 0L) {
+                        (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    _ui.update { it.copy(updateDownloadProgress = fraction) }
+                }
+                _ui.update {
+                    it.copy(
+                        updateDownloadProgress = null,
+                        downloadedUpdateApkPath = apkFile.absolutePath,
+                    )
+                }
+            } catch (e: Exception) {
+                _ui.update {
+                    it.copy(
+                        updateDownloadProgress = null,
+                        updateError = e.message ?: "Download error",
+                    )
+                }
+            }
+        }
     }
 }

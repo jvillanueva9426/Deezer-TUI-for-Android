@@ -61,7 +61,8 @@ class MainActivity : ComponentActivity() {
 
             DeezerAndroidTheme(themeId = ui.themeId) {
                 BackHandler(
-                    enabled = ui.showWebLogin ||
+                    enabled = ui.showUpdateDialog ||
+                        ui.showWebLogin ||
                         ui.sidebarDrawerOpen ||
                         ui.contextTrack != null ||
                         ui.playlistPickerTrack != null ||
@@ -377,6 +378,8 @@ private fun DeezerAndroidRoot(
                                 onSelectQuality = { viewModel.setAudioQuality(it) },
                                 onSelectTheme = { viewModel.setTheme(it) },
                                 onSelectLanguage = { viewModel.setLanguage(it) },
+                                onCheckUpdates = { viewModel.checkForUpdates(manual = true) },
+                                onOpenAvailableUpdate = { viewModel.openUpdateDialog() },
                                 onClearOffline = { viewModel.clearAllOffline() },
                                 onLogout = { viewModel.logout() },
                                 onToast = { viewModel.showMessage(it) },
@@ -549,6 +552,9 @@ private fun DeezerAndroidRoot(
         val ctxTrack = ui.contextTrack
         if (ctxTrack != null) {
             val isOffline = ctxTrack.trackId in offlineTrackIds
+            val activeEditablePlaylist = (topDetail as? DetailRoute.Playlist)
+                ?.detail
+                ?.takeIf { it.canEdit && it.tracks.any { t -> t.trackId == ctxTrack.trackId } }
             TrackContextBottomSheet(
                 track = ctxTrack,
                 strings = strings,
@@ -560,6 +566,9 @@ private fun DeezerAndroidRoot(
                 onAddToQueue = { viewModel.playerController.addToQueue(ctxTrack) },
                 onToggleLike = { viewModel.toggleFavoriteTrack(ctxTrack) },
                 onAddToPlaylist = { viewModel.openPlaylistPicker(ctxTrack) },
+                onRemoveFromPlaylist = activeEditablePlaylist?.let { pl ->
+                    { viewModel.removeTrackFromPlaylist(pl.playlistId, ctxTrack) }
+                },
                 onGoToAlbum = { ctxTrack.albumId?.let { viewModel.openAlbum(it) } },
                 onGoToArtist = { ctxTrack.artistId?.let { viewModel.openArtist(it) } },
                 onStartMix = { viewModel.playTrackMix(ctxTrack) },
@@ -586,6 +595,20 @@ private fun DeezerAndroidRoot(
                 strings = strings,
                 onCreate = { viewModel.createPlaylist(it) },
                 onDismiss = { viewModel.setShowCreatePlaylistDialog(false) },
+            )
+        }
+
+        val pendingUpdate = ui.availableUpdate
+        if (ui.showUpdateDialog && pendingUpdate != null) {
+            UpdateAvailableModal(
+                update = pendingUpdate,
+                strings = strings,
+                downloadProgress = ui.updateDownloadProgress,
+                downloadedApkPath = ui.downloadedUpdateApkPath,
+                errorMessage = ui.updateError,
+                onDownload = { viewModel.downloadAvailableUpdate() },
+                onSkipVersion = { viewModel.skipAvailableUpdate() },
+                onDismiss = { viewModel.dismissUpdateDialog() },
             )
         }
     }

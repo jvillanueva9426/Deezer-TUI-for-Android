@@ -57,7 +57,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.util.UnstableApi
+import com.deezertui.android.BuildConfig
 import com.deezertui.android.core.*
+import java.io.File
 import com.deezertui.android.player.PlaybackUiState
 import com.deezertui.android.player.TenBandEqAudioProcessor
 import com.deezertui.android.ui.AppUiState
@@ -709,6 +711,7 @@ fun TrackContextBottomSheet(
     onAddToQueue: () -> Unit,
     onToggleLike: () -> Unit,
     onAddToPlaylist: () -> Unit,
+    onRemoveFromPlaylist: (() -> Unit)? = null,
     onGoToAlbum: () -> Unit,
     onGoToArtist: () -> Unit,
     onStartMix: () -> Unit,
@@ -740,6 +743,9 @@ fun TrackContextBottomSheet(
             if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
         ) { onDismiss(); onToggleLike() }
         TuiMenuRow(strings.actionAddToPlaylist, Icons.AutoMirrored.Filled.PlaylistAdd) { onAddToPlaylist() }
+        if (onRemoveFromPlaylist != null) {
+            TuiMenuRow(strings.actionRemoveFromPlaylist, Icons.Default.PlaylistRemove) { onDismiss(); onRemoveFromPlaylist() }
+        }
         if (!track.albumId.isNullOrBlank()) {
             TuiMenuRow(strings.actionGoToAlbum, Icons.Default.Album) { onDismiss(); onGoToAlbum() }
         }
@@ -873,6 +879,8 @@ fun SettingsScreen(
     onSelectQuality: (AudioQuality) -> Unit,
     onSelectTheme: (ThemeId) -> Unit,
     onSelectLanguage: (AppLanguage) -> Unit,
+    onCheckUpdates: () -> Unit,
+    onOpenAvailableUpdate: () -> Unit,
     onClearOffline: () -> Unit,
     onLogout: () -> Unit,
     onToast: (String) -> Unit,
@@ -1224,6 +1232,50 @@ fun SettingsScreen(
             }
         }
 
+        // Updates (GitHub Releases)
+        TuiBorderBox(
+            title = strings.settingsUpdates,
+            trailingTitle = "v${BuildConfig.VERSION_NAME}",
+            focused = ui.availableUpdate != null,
+            backgroundColor = palette.surface,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "${strings.settingsCurrentVersion}: v${BuildConfig.VERSION_NAME}",
+                    color = palette.textDim,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                )
+                val avail = ui.availableUpdate
+                if (avail != null) {
+                    Text(
+                        text = "${strings.updateAvailableTitle}: v${avail.versionName}",
+                        color = palette.success,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TuiButton(
+                        label = if (ui.checkingUpdate) strings.updateChecking else strings.settingsCheckUpdates,
+                        icon = Icons.Default.SystemUpdate,
+                        enabled = !ui.checkingUpdate,
+                        onClick = onCheckUpdates,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (avail != null) {
+                        TuiButton(
+                            label = strings.updateNow,
+                            icon = Icons.Default.Download,
+                            primary = true,
+                            onClick = onOpenAvailableUpdate,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+
         // Credits / About
         TuiBorderBox(
             title = if (ui.language == AppLanguage.ES) "Créditos" else "Credits",
@@ -1294,6 +1346,210 @@ fun SettingsScreen(
                         )
                     }
                     Icon(Icons.Default.OpenInBrowser, contentDescription = null, tint = palette.textDim, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+    }
+}
+
+// ── IN-APP UPDATE MODAL (GitHub Releases) ────────────────────────────────────
+
+@Composable
+fun UpdateAvailableModal(
+    update: AppUpdateInfo,
+    strings: AppStrings,
+    downloadProgress: Float?,
+    downloadedApkPath: String?,
+    errorMessage: String?,
+    onDownload: () -> Unit,
+    onSkipVersion: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalDeezerPalette.current
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var canInstall by remember { mutableStateOf(AppUpdater.canInstallPackages(context)) }
+    var autoInstallLaunched by remember(downloadedApkPath) { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                canInstall = AppUpdater.canInstallPackages(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    fun launchInstall(path: String) {
+        val file = File(path)
+        if (!file.exists()) return
+        if (AppUpdater.canInstallPackages(context)) {
+            runCatching {
+                context.startActivity(AppUpdater.createInstallApkIntent(context, file))
+            }
+        } else {
+            runCatching {
+                context.startActivity(AppUpdater.createUnknownSourcesIntent(context))
+            }
+        }
+    }
+
+    LaunchedEffect(downloadedApkPath, canInstall) {
+        if (downloadedApkPath != null && canInstall && !autoInstallLaunched) {
+            autoInstallLaunched = true
+            launchInstall(downloadedApkPath)
+        }
+    }
+
+    val isDownloading = downloadProgress != null
+    val sizeLabel = if (update.apkSizeBytes > 0L) {
+        String.format("%.1f MB", update.apkSizeBytes / (1024.0 * 1024.0))
+    } else {
+        ""
+    }
+
+    TuiCenteredModal(
+        title = strings.updateAvailableTitle,
+        trailingTitle = "v${update.versionName}",
+        onDismiss = { if (!isDownloading) onDismiss() },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = listOf("v${BuildConfig.VERSION_NAME} → v${update.versionName}", sizeLabel)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" · "),
+                color = palette.primary,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+            )
+
+            Text(
+                text = update.apkName,
+                color = palette.textDim,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            if (update.releaseNotes.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 180.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(palette.background)
+                        .border(1.dp, palette.border, RoundedCornerShape(4.dp))
+                        .verticalScroll(rememberScrollState())
+                        .padding(10.dp),
+                ) {
+                    Text(
+                        text = update.releaseNotes,
+                        color = palette.text,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
+                }
+            }
+
+            if (isDownloading) {
+                val pct = (downloadProgress * 100f).roundToInt().coerceIn(0, 100)
+                Text(
+                    text = "${strings.updateDownloading} $pct%",
+                    color = palette.text,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(14.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(palette.progressBg)
+                        .border(1.dp, palette.border, RoundedCornerShape(3.dp)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(downloadProgress.coerceIn(0f, 1f))
+                            .background(palette.primary),
+                    )
+                }
+            }
+
+            if (downloadedApkPath != null && !canInstall) {
+                Text(
+                    text = strings.updatePermissionNeeded,
+                    color = palette.secondary,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                )
+            }
+
+            if (!errorMessage.isNullOrBlank()) {
+                Text(
+                    text = errorMessage,
+                    color = palette.error,
+                    fontSize = 12.sp,
+                )
+            }
+
+            HorizontalDivider(thickness = 1.dp, color = palette.border)
+
+            when {
+                isDownloading -> Unit
+                downloadedApkPath != null -> {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!canInstall) {
+                            TuiButton(
+                                label = strings.updateOpenSettings,
+                                icon = Icons.Default.Security,
+                                primary = true,
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(AppUpdater.createUnknownSourcesIntent(context))
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        } else {
+                            TuiButton(
+                                label = strings.updateInstallNow,
+                                icon = Icons.Default.InstallMobile,
+                                primary = true,
+                                onClick = { launchInstall(downloadedApkPath) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        TuiButton(
+                            label = strings.updateLater,
+                            onClick = onDismiss,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                else -> {
+                    TuiButton(
+                        label = strings.updateNow,
+                        icon = Icons.Default.Download,
+                        primary = true,
+                        onClick = onDownload,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TuiButton(
+                            label = strings.updateLater,
+                            onClick = onDismiss,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TuiButton(
+                            label = strings.updateSkipVersion,
+                            onClick = onSkipVersion,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
         }
